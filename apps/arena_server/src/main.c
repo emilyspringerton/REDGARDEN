@@ -47,6 +47,7 @@
 #include "../../../packages/common/hmac_sha256.h"
 #include "../../../packages/common/http_client.h"
 #include "../../../packages/simulation/arena_game.h"
+#include "../../../packages/simulation/arena_ai_bridge.h"
 
 static int lobby_size = 2; /* --lobby-size; 2 = original 1v1 mode, up to ARENA_MAX_HEROES for team mode */
 
