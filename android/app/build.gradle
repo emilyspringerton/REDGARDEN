@@ -1,0 +1,75 @@
+plugins { id 'com.android.application' }
+
+def vCode = (System.getenv('REDGARDEN_ANDROID_VERSION_CODE') ?: '1') as int
+def vName = System.getenv('REDGARDEN_ANDROID_VERSION_NAME') ?: '0.0.1'
+def rgRoot = file('../..')
+// Default: the no-Java build (framework NativeActivity + our libSDL2.so, native/rg_sdl.c) -- the SHANKPIT_OG technique.
+// -PrgNative=false (or REDGARDEN_ANDROID_NATIVE=false): real SDL2 + its SDLActivity, the fallback if a device needs it.
+def rgNative = ((project.findProperty('rgNative') ?: System.getenv('REDGARDEN_ANDROID_NATIVE') ?: 'true') as String) == 'true'
+
+android {
+    namespace 'industrial.einhorn.redgarden'
+    compileSdk 34
+    ndkVersion '26.3.11579264'
+
+    defaultConfig {
+        applicationId 'industrial.einhorn.redgarden'
+        minSdk 26
+        targetSdk 34
+        versionCode vCode
+        versionName vName
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static', "-DRG_NATIVE=${rgNative ? 'ON' : 'OFF'}" } }
+    }
+
+    externalNativeBuild { cmake { path file('../CMakeLists.txt'); version '3.22.1' } }
+
+    sourceSets.main {
+        if (rgNative) {
+            manifest.srcFile 'src/native/AndroidManifest.xml'   // android:hasCode="false": no Java at all
+        } else {
+            java.srcDirs += file('../third_party/SDL2/android-project/app/src/main/java')   // SDL's own glue, none of ours
+        }
+        assets.srcDirs += layout.buildDirectory.dir('generated/redgarden-assets')
+    }
+
+    signingConfigs {
+        release {
+            def ks = System.getenv('REDGARDEN_ANDROID_KEYSTORE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('REDGARDEN_ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('REDGARDEN_ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('REDGARDEN_ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            // no keystore -> debug key: installs by sideload, not a store upload
+            signingConfig System.getenv('REDGARDEN_ANDROID_KEYSTORE') ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    packagingOptions { jniLibs { useLegacyPackaging = true } }
+    lint { abortOnError false; checkReleaseBuilds false }
+}
+
+// The client opens its data with plain fopen() on relative paths ("assets/goldenband/...", "assets/anim/..."), so the
+// git-tracked assets/ tree ships as APK assets plus a manifest; platform/rg_android.c unpacks it once per build stamp.
+tasks.register('generateRedgardenAssets') {
+    def outDir = layout.buildDirectory.dir('generated/redgarden-assets').get().asFile
+    outputs.dir(outDir)
+    outputs.upToDateWhen { false }
+    doLast {
+        delete outDir; outDir.mkdirs()
+        def files = ['git', 'ls-files', 'assets'].execute(null, rgRoot).text.readLines().findAll { it }
+        files.each { rel ->
+            def src = new File(rgRoot, rel); def dst = new File(outDir, rel)
+            dst.parentFile.mkdirs(); dst.bytes = src.bytes
+        }
+        new File(outDir, 'asset_manifest.txt').text = (["build-${vCode}-${vName}"] + files).join('\n') + '\n'
+        println "redgarden assets: ${files.size()} files"
+    }
+}
+preBuild.dependsOn 'generateRedgardenAssets'

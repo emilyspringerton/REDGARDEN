@@ -282,6 +282,10 @@ forgiving kits — no clone armies to manage (Tyler), no blink mind-games (Loki)
   off a fraction of the damage it deals), a free regen toggle on W, an ally heal-zone on R. No
   damage combos to time, no enemies to predict; just keep the heals up.
 
+**Android (2026-11-29):** the arena client also builds as a native Android app, **RED GARDEN** (`android/`, no Java, touch
+controls from a PARENA mod). Both APKs ship in every release. It plays a local match against the bots and has not been run on a
+device yet. See `android/README.md`.
+
 ## Current Status (2026-08-26)
 
 See `NORTHSTAR.md` for the full, up-to-date direction — this README's "Acceptance Criteria" and

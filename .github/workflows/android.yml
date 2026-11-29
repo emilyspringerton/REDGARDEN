@@ -1,0 +1,104 @@
+name: RED GARDEN Android
+
+# The arena client (apps/arena) as a native Android app, built the SHANKPIT_OG way (SHANKPIT/android-og): no Java of ours,
+# gl4es for GL, a crash-reporting launcher, PARENA touch rules. ci.yml calls this on every push, so the APKs ship in the same
+# vX.Y.0 release as the Windows client. Also runnable alone (PRs that touch the port, manual dispatch).
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'apps/arena/**'
+      - 'packages/simulation/touch_rules*'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build RED GARDEN APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # PARENA touch mod: the checked-in generated C must still say what the hand-derived checks expect (host, no Android).
+      - name: Touch rules test (PARENA mod, host build)
+        run: bash scripts/test_touch_rules.sh
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK + NDK
+        run: |
+          set -euo pipefail
+          SDK="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -sSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/cmdline-tools.zip" \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q "$RUNNER_TEMP/cmdline-tools.zip" -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" "build-tools;34.0.0" "platform-tools" \
+            "ndk;26.3.11579264" "cmake;3.22.1" >/dev/null
+          { echo "ANDROID_SDK_ROOT=$SDK"; echo "ANDROID_HOME=$SDK"; } >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        run: |
+          set -euo pipefail
+          curl -sSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/gradle.zip" \
+            https://services.gradle.org/distributions/gradle-8.7-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.7/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch SDL2 / gl4es / mbedTLS (pinned)
+        run: android/scripts/fetch_deps.sh
+
+      # Two builds of the same game: the no-Java one (framework NativeActivity + android/native/rg_sdl.c) is the default,
+      # the SDLActivity one is the fallback for a device the no-Java build does not run on.
+      - name: Build APKs
+        working-directory: android
+        env:
+          REDGARDEN_ANDROID_VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE_B64: ${{ secrets.REDGARDEN_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PW: ${{ secrets.REDGARDEN_ANDROID_KEYSTORE_PASSWORD }}
+          KEYSTORE_ALIAS: ${{ secrets.REDGARDEN_ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.REDGARDEN_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/redgarden-release.keystore"
+            export REDGARDEN_ANDROID_KEYSTORE="$RUNNER_TEMP/redgarden-release.keystore"
+            export REDGARDEN_ANDROID_KEYSTORE_PASSWORD="$KEYSTORE_PW"
+            export REDGARDEN_ANDROID_KEY_ALIAS="$KEYSTORE_ALIAS"
+            export REDGARDEN_ANDROID_KEY_PASSWORD="$KEY_PW"
+          fi
+          mkdir -p ../dist
+          REDGARDEN_ANDROID_VERSION_NAME="rg-${{ github.run_number }}" gradle --no-daemon -PrgNative=true assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "../dist/RedGarden_Android_build_${{ github.run_number }}_${GITHUB_SHA::7}.apk"
+          REDGARDEN_ANDROID_VERSION_NAME="rg-${{ github.run_number }}-sdl" gradle --no-daemon -PrgNative=false assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "../dist/RedGarden_Android_SDL_build_${{ github.run_number }}_${GITHUB_SHA::7}.apk"
+
+      - name: Verify the APKs
+        run: |
+          set -euo pipefail
+          AAPT2="$ANDROID_HOME/build-tools/34.0.0/aapt2"
+          for apk in dist/RedGarden_Android_*.apk; do
+            unzip -l "$apk" | grep -E "lib/arm64-v8a/(libmain|libredgarden|libSDL2|libGL)\.so"
+            unzip -l "$apk" | grep -E "assets/(asset_manifest\.txt|assets/goldenband/tyler_body\.gmesh)"
+          done
+          NOJAVA="$(ls dist/RedGarden_Android_build_*.apk)"
+          "$AAPT2" dump xmltree "$NOJAVA" --file AndroidManifest.xml > /tmp/manifest.txt
+          grep -q 'hasCode(0x0101000c)=false' /tmp/manifest.txt
+          grep -q 'android.app.NativeActivity' /tmp/manifest.txt
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: redgarden-android-apk
+          path: dist/RedGarden_Android_*.apk

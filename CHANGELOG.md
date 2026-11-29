@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-29
+
+- feat(android): **RED GARDEN as a native Android app** (`android/`), built the SHANKPIT_OG way. The no-Java build is the default: the framework's NativeActivity plus `android/native/rg_sdl.c` as libSDL2 (SHANKPIT's og_sdl.c plus SDL_QueueAudio, cursors and GL_DeleteContext). An SDLActivity fallback APK is also built. Both use gl4es with the EGL re-bind, and a launcher that automatically uploads crash reports to IDUNA (source `redgarden_android`). Touch decisions come from `PARENA/stdlib/redgarden/touch_rules.prn` (PARENA 1fbf991) → `packages/simulation/touch_rules.c`, 29 checks in `scripts/test_touch_rules.sh`; `android/platform/rg_touch.c` turns fingers into the clicks, wheel and keys main.c already reads. `main.c` gets `__ANDROID__` hooks only: GLSL 1.20 shaders, the touch layer and the button overlay. `-DRG_TOUCH_PREVIEW` builds them on the desktop. The arena file list comes from `scripts/build_arena.sh` via the new `scripts/print_arena_src.sh`. New `.github/workflows/android.yml` is called from `ci.yml`, and the release attaches `RedGarden_Android_*.apk`. Verified: both APKs build; symbols resolve; the desktop preview renders the shaders and the overlay under Xvfb; injected taps walk the hero and open the shop. Not yet run on a device. README gains an Android pointer.
+
 ## 2026-11-28
 
 - ci(deploy): **auto-deploy to the Vultr game box** (GCP is gone, so the old Cloud Build deploy.yml was dead). Every push builds on the runner and streams a release tarball over SSH to play.okemily.com, where a forced-command receiver (WOTAN/ops/deploy/game-receive.sh) installs it, restarts the units, health-checks and rolls back on failure. Needs the DEPLOY_SSH_KEY repo secret (set 2026-11-28). Builds with scripts/build-linux-servers.sh (static matchmaker, arena server, arena bot).

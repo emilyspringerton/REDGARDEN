@@ -44,6 +44,27 @@
 #include "../../../packages/goldenband/gband_rig.h"
 #include "../../../packages/goldenband/gband_mesh_rig.h"
 
+/* ---------------- Android (android/README.md): same C client, fingers instead of a mouse ----------------
+ * The APK compiles this file unchanged except for these __ANDROID__ hooks. Fingers become the mouse clicks, wheel and keys
+ * below already read (android/platform/rg_touch.c, decisions in PARENA/stdlib/redgarden/touch_rules.prn); GL goes through
+ * gl4es, which only understands GLSL 1.20, hence RG_GLSL120. RG_TOUCH_PREVIEW builds the touch layer + GLSL 1.20 shaders
+ * on the desktop too, so both can be checked without a device. */
+#if defined(__ANDROID__) || defined(RG_TOUCH_PREVIEW)
+#define RG_TOUCH 1
+#define RG_GLSL120 1
+#include "../../../android/platform/rg_touch.h"
+#include "../../../packages/simulation/touch_rules.h"
+static void rg_touch_overlay(void);
+#define SDL_GetKeyboardState(n) rg_touch_keys()
+#define SDL_GetMouseState(x, y) rg_touch_mouse_state((x), (y))
+#ifdef __ANDROID__
+#include "../../../android/platform/rg_android.h"
+#define SDL_GL_SwapWindow(w) (rg_touch_overlay(), rg_android_gl_frame(), SDL_GL_SwapWindow(w))
+#else
+#define SDL_GL_SwapWindow(w) (rg_touch_overlay(), SDL_GL_SwapWindow(w))
+#endif
+#endif
+
 /* ---------------- networked PvP (2026-07-24 pivot, NORTHSTAR §13) ----------------
  * Local-only mode (no --connect flag) is unchanged: my_owner stays 0,
  * arena_update() runs fully client-side against the built-in bot. In
@@ -1134,7 +1155,11 @@ static PFNGLUNIFORM3FPROC glUniform3f_;
 static PFNGLUNIFORM1FPROC glUniform1f_; /* S180-09: outline pass width uniform */
 static PFNGLBINDATTRIBLOCATIONPROC glBindAttribLocation_;
 
+#ifdef __ANDROID__
+#define LOAD(name, type) name##_ = (type)rg_android_gl_proc(#name) /* through gl4es, never straight to the GLES driver */
+#else
 #define LOAD(name, type) name##_ = (type)SDL_GL_GetProcAddress(#name)
+#endif
 
 static int load_gl_functions(void) {
     LOAD(glCreateShader, PFNGLCREATESHADERPROC);
@@ -1169,6 +1194,49 @@ static int load_gl_functions(void) {
 }
 
 /* ---------------- shader source ---------------- */
+#ifdef RG_GLSL120
+/* The same four shaders in GLSL 1.20, for gl4es (Android): attribute/varying/gl_FragColor, and the normal transform as
+ * (uModel * vec4(n, 0)).xyz because GLSL ES 1.00 has no mat3(mat4) constructor. Same maths as the 1.50 versions below. */
+static const char *VS_SRC =
+    "#version 120\n"
+    "attribute vec3 aPos;\n"
+    "attribute vec3 aNormal;\n"
+    "uniform mat4 uMVP;\n"
+    "uniform mat4 uModel;\n"
+    "varying vec3 vNormal;\n"
+    "void main() {\n"
+    "    vNormal = (uModel * vec4(aNormal, 0.0)).xyz;\n"
+    "    gl_Position = uMVP * vec4(aPos, 1.0);\n"
+    "}\n";
+static const char *FS_SRC =
+    "#version 120\n"
+    "varying vec3 vNormal;\n"
+    "uniform vec4 uColor;\n"
+    "uniform vec3 uLightDir;\n"
+    "void main() {\n"
+    "    float diff = max(dot(normalize(vNormal), normalize(uLightDir)), 0.0);\n"
+    "    float band;\n"
+    "    if (diff > 0.75) band = 1.0;\n"
+    "    else if (diff > 0.35) band = 0.65;\n"
+    "    else band = 0.35;\n"
+    "    gl_FragColor = vec4(uColor.rgb * band, uColor.a);\n"
+    "}\n";
+static const char *VS_OUTLINE_SRC =
+    "#version 120\n"
+    "attribute vec3 aPos;\n"
+    "attribute vec3 aNormal;\n"
+    "uniform mat4 uOutlineMVP;\n"
+    "uniform float uOutlineWidth;\n"
+    "void main() {\n"
+    "    vec3 expanded = aPos + aNormal * uOutlineWidth;\n"
+    "    gl_Position = uOutlineMVP * vec4(expanded, 1.0);\n"
+    "}\n";
+static const char *FS_OUTLINE_SRC =
+    "#version 120\n"
+    "void main() {\n"
+    "    gl_FragColor = vec4(0.05, 0.05, 0.08, 1.0);\n"
+    "}\n";
+#else
 static const char *VS_SRC =
     "#version 150\n"
     "in vec3 aPos;\n"
@@ -1235,6 +1303,7 @@ static const char *FS_OUTLINE_SRC =
     "void main() {\n"
     "    fragColor = vec4(0.05, 0.05, 0.08, 1.0);\n"
     "}\n";
+#endif /* RG_GLSL120 */
 
 /* Set once at startup (main()), read by draw_hero_box_facing on every hero
  * draw call -- same "fixed-for-the-session globals bridging rendering
@@ -2716,6 +2785,48 @@ static void play_cast_tone(int slot) {
     }
 }
 
+#ifdef RG_TOUCH
+/* The on-screen buttons, drawn over the finished frame (inside the SDL_GL_SwapWindow hook). Where they are and how big:
+ * PARENA's touch rules, the same numbers rg_touch.c hit-tests against. HUD font: draw_string, like the rest of the HUD. */
+static void rg_touch_overlay(void) {
+    static const char *const LABEL[] = {"", "Q", "W", "E", "ITEM", "SHOP", "MENU", "TAB", "RESET"};
+    int w, h;
+    rg_touch_size(&w, &h);
+    int live = !net_mode && arena_state.winner != 0;
+    rg_touch_set_reset_live(live);
+    int se = w < h ? w : h;
+    GLboolean depth = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND), cull = glIsEnabled(GL_CULL_FACE);
+    glUseProgram_(0);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glViewport(0, 0, w, h);
+    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(0, w, 0, h, -1, 1);
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity();
+    for (int id = 1; id <= rgt_btn_count(); id++) {
+        if (id == rgt_btn_reset() && !live) continue;
+        float cx = (float)(rgt_btn_cx(id) * w / 1000), cy = (float)(h - rgt_btn_cy(id) * h / 1000);  /* rules: y down; HUD: y up */
+        float r = (float)rgt_btn_radius_px(id, se);
+        int held = rg_touch_button_held(id);
+        glColor4f(0.08f, 0.10f, 0.09f, held ? 0.70f : 0.45f);
+        glBegin(GL_TRIANGLE_FAN); glVertex2f(cx, cy);
+        for (int i = 0; i <= 32; i++) { float t = (float)i * 6.2831853f / 32.0f; glVertex2f(cx + cosf(t) * r, cy + sinf(t) * r); }
+        glEnd();
+        glColor4f(0.6f, 1.0f, 0.7f, held ? 1.0f : 0.75f);
+        glLineWidth(2.0f);
+        glBegin(GL_LINE_LOOP);
+        for (int i = 0; i < 32; i++) { float t = (float)i * 6.2831853f / 32.0f; glVertex2f(cx + cosf(t) * r, cy + sinf(t) * r); }
+        glEnd();
+        float s = r * (strlen(LABEL[id]) > 1 ? 0.28f : 0.55f);
+        float tw = s * 1.2f * (float)strlen(LABEL[id]) - s * 0.2f;
+        draw_string(LABEL[id], cx - tw / 2.0f, cy - s / 2.0f, s);
+    }
+    glLineWidth(1.0f);
+    if (!blend) glDisable(GL_BLEND);
+    if (depth) glEnable(GL_DEPTH_TEST);
+    if (cull) glEnable(GL_CULL_FACE);
+}
+#endif
+
 int main(int argc, char *argv[]) {
     /* Real, file-based logging (EMILY/BACKLOG.md SECTION 554, 2026-09-25, founder real-time:
        pasted a real Windows RedGarden.exe console transcript showing a successful draft pick
@@ -2746,10 +2857,16 @@ int main(int argc, char *argv[]) {
        WSAStartup and before its own argv loop -- matched here exactly, also unconditional (not
        #ifdef _WIN32-gated), since a founder reading this log on Linux/macOS loses nothing by it
        existing. */
+#ifdef __ANDROID__
+    /* stdout/stderr already go to logcat (the launcher, libmain.so) and from there into the automatic crash report; a
+       log file in the start-up directory ("/") would fail -- and a failed freopen closes the stream. */
+    rg_android_pre_init();
+#else
     FILE *log_stdout = freopen("redgarden_arena.log", "w", stdout);
     FILE *log_stderr = freopen("redgarden_arena.log", "a", stderr);
     (void)log_stdout;
     (void)log_stderr;
+#endif
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
@@ -2859,6 +2976,9 @@ int main(int argc, char *argv[]) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+#ifdef __ANDROID__
+    rg_android_pre_window(); /* GLES2 for gl4es instead of the desktop's GL 3.2 compatibility profile */
+#endif
 
     int win_w = 1280, win_h = 720;
     SDL_Window *win = SDL_CreateWindow(
@@ -2868,6 +2988,12 @@ int main(int argc, char *argv[]) {
     if (!win) { fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError()); return 1; }
     SDL_GLContext ctx = SDL_GL_CreateContext(win);
     if (!ctx) { fprintf(stderr, "SDL_GL_CreateContext failed: %s\n", SDL_GetError()); return 1; }
+#ifdef __ANDROID__
+    rg_android_post_context(win, &win_w, &win_h); /* gl4es up, EGL context re-bound, the screen's real size */
+#endif
+#ifdef RG_TOUCH
+    rg_touch_set_size(win_w, win_h);
+#endif
     /* Hover cursor indicators (S170-69, founder northstar: "nice cursor indicators for hover
        over enemy vers aly etc"). The color-coded YOU/ALLY/ENEMY bracket+label below already
        covers "aly etc"; this is the literal cursor-shape half that was still missing -- a real
@@ -2987,6 +3113,9 @@ int main(int argc, char *argv[]) {
         }
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+#ifdef RG_TOUCH
+            if (rg_touch_handle(&e)) continue; /* fingers -> the mouse/keys below (PARENA touch rules) */
+#endif
             if (fp_mouselook && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)) {
                 e.button.x = win_w / 2; e.button.y = win_h / 2;
             }
