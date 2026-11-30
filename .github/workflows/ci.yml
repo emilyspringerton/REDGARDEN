@@ -45,6 +45,11 @@ jobs:
           fi
           exit $rc
 
+      - name: Bot requeue after a match (the final-broadcast flood must not bury the next MATCH_FOUND)
+        run: |
+          python3 tests/test_bot_requeue_flood.py build/red_garden_arena_bot
+          python3 tests/test_rg_account.py
+
       - name: Build Linux arena client (sanity check only -- the distributable client is Windows, below)
         run: |
           bash scripts/build_arena.sh

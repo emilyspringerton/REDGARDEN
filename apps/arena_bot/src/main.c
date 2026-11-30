@@ -275,18 +275,35 @@ static void send_find_match(struct sockaddr_in *mm_addr) {
     sendto(sock, (char *)&h, sizeof(NetHeader), 0, (struct sockaddr *)mm_addr, sizeof(*mm_addr));
 }
 
+/* drain_socket (2026-11-30, found live: "i won and then i hit requeue and now its just stuck"): this bot's one UDP socket
+ * is shared by every match it plays. When a match ends, its server keeps broadcasting the final snapshots for about a
+ * second (~180 packets), and those were still queued here when the next match's PACKET_MATCH_FOUND arrived. The waits
+ * below used to read ONE packet per 100 ms sleep, so MATCH_FOUND sat ~18 s behind that backlog, or the full socket
+ * buffer dropped it. Either way the bots never joined the match the matchmaker had just formed with the human who
+ * requeued, and the human sat alone in an empty lobby until its 60 s timeout. Every wait now empties the socket each
+ * tick, and the socket is drained before queueing. */
+static void drain_socket(void) {
+    char junk[2048];
+    struct sockaddr_in sender;
+    socklen_t slen = sizeof(sender);
+    while (recvfrom(sock, junk, sizeof(junk), 0, (struct sockaddr *)&sender, &slen) > 0) slen = sizeof(sender);
+}
+
 static int wait_for_match(struct sockaddr_in *mm_addr) {
-    char buf[64];
+    char buf[2048];
     int retry_ticks = 0;
     while (1) {
         struct sockaddr_in sender;
         socklen_t slen = sizeof(sender);
-        int len = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&sender, &slen);
-        if (len >= (int)(sizeof(NetHeader) + sizeof(MatchFoundMsg))) {
-            NetHeader *h = (NetHeader *)buf;
-            if (h->type == PACKET_MATCH_FOUND) {
-                MatchFoundMsg *msg = (MatchFoundMsg *)(buf + sizeof(NetHeader));
-                return msg->port;
+        int len;
+        while ((len = recvfrom(sock, buf, sizeof(buf), 0, (struct sockaddr *)&sender, &slen)) > 0) {
+            slen = sizeof(sender);
+            if (len >= (int)(sizeof(NetHeader) + sizeof(MatchFoundMsg))) {
+                NetHeader *h = (NetHeader *)buf;
+                if (h->type == PACKET_MATCH_FOUND) {
+                    MatchFoundMsg *msg = (MatchFoundMsg *)(buf + sizeof(NetHeader));
+                    return msg->port;
+                }
             }
         }
 #ifdef _WIN32
@@ -340,16 +357,19 @@ static int connect_to_server(const char *ip, int port) {
     sendto(sock, buf, sizeof(buf), 0, (struct sockaddr *)&server_addr, sizeof(server_addr));
 
     for (int tries = 0; tries < 100; tries++) {
-        char rbuf[64];
+        char rbuf[2048];
         struct sockaddr_in sender;
         socklen_t slen = sizeof(sender);
-        int len = recvfrom(sock, rbuf, sizeof(rbuf), 0, (struct sockaddr *)&sender, &slen);
-        if (len >= (int)sizeof(NetHeader)) {
-            NetHeader *rh = (NetHeader *)rbuf;
-            if (rh->type == PACKET_WELCOME) {
-                my_owner = rh->client_id;
-                printf("[arena_bot %d] connected -- hero slot %d\n", (int)getpid(), my_owner);
-                return 1;
+        int len;
+        while ((len = recvfrom(sock, rbuf, sizeof(rbuf), 0, (struct sockaddr *)&sender, &slen)) > 0) { /* drain: see drain_socket */
+            slen = sizeof(sender);
+            if (len >= (int)sizeof(NetHeader) && sender.sin_port == server_addr.sin_port) {
+                NetHeader *rh = (NetHeader *)rbuf;
+                if (rh->type == PACKET_WELCOME) {
+                    my_owner = rh->client_id;
+                    printf("[arena_bot %d] connected -- hero slot %d\n", (int)getpid(), my_owner);
+                    return 1;
+                }
             }
         }
 #ifdef _WIN32
@@ -1462,6 +1482,7 @@ int main(int argc, char *argv[]) {
             mm_addr.sin_port = htons((uint16_t)matchmaker_port);
             mm_addr.sin_addr.s_addr = inet_addr(ip);
             printf("[arena_bot %d] finding match via arena matchmaker %s:%d...\n", (int)getpid(), ip, matchmaker_port);
+            drain_socket(); /* the last match's final broadcasts must not bury this one's MATCH_FOUND */
             send_find_match(&mm_addr);
             game_port = wait_for_match(&mm_addr);
             if (game_port < 0) {

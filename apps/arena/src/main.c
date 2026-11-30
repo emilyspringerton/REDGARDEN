@@ -737,6 +737,8 @@ static void net_send_pick(int hero_id) {
 static int net_lobby_size = 2; /* set from the server's own msg->count once a snapshot arrives */
 static uint8_t net_phase = ARENA_PHASE_WAITING;
 static int net_picked = 0; /* have we sent our PACKET_ARENA_PICK for the current draft yet */
+static uint32_t net_last_rx_ms = 0;      /* the lobby watchdog: when the server last sent anything (net_poll_snapshots) */
+static uint32_t net_phase_since_ms = 0;  /* when net_phase last changed (0 = not connected yet) */
 static uint32_t net_last_pick_send_ms = 0; /* for retry -- see net_poll_snapshots' resend logic */
 /* net_picked_hero_id (S170-182): which hero_id the player actually clicked on the draft
  * screen, so the resend-on-no-progress safety net below can resend the SAME real pick rather
@@ -783,6 +785,10 @@ static void net_poll_snapshots(uint32_t now_ms) {
     struct sockaddr_in sender;
     socklen_t slen = sizeof(sender);
     int len = recvfrom(net_sock, rbuf, sizeof(rbuf), 0, (struct sockaddr *)&sender, &slen);
+    if (len > 0) {
+        net_last_rx_ms = now_ms;
+        if (net_phase_since_ms == 0) net_phase_since_ms = now_ms | 1;
+    }
     while (len > 0) {
         if (len >= (int)sizeof(NetHeader)) {
             NetHeader *h = (NetHeader *)rbuf;
@@ -911,6 +917,7 @@ static void net_poll_snapshots(uint32_t now_ms) {
             } else if (h->type == PACKET_ARENA_SNAPSHOT && len >= (int)(sizeof(NetHeader) + sizeof(ArenaSnapshotMsg))) {
                 ArenaSnapshotMsg *msg = (ArenaSnapshotMsg *)(rbuf + sizeof(NetHeader));
                 net_lobby_size = msg->count;
+                if (msg->phase != net_phase) net_phase_since_ms = now_ms | 1;
                 net_phase = msg->phase;
                 if (net_phase != ARENA_PHASE_DRAFT) {
                     net_picked = 0; /* reset so the next draft (after a requeue) picks again */
@@ -3136,6 +3143,7 @@ int main(int argc, char *argv[]) {
 
     while (running) {
         uint32_t now = SDL_GetTicks();
+        int do_requeue = 0;
         uint32_t dt = now - last_tick;
         last_tick = now;
         if (observing) {
@@ -3603,41 +3611,7 @@ int main(int argc, char *argv[]) {
                 float bx = e.button.x, by = win_h - e.button.y;
                 float ok_left = win_w / 2.0f - 90, ok_right = win_w / 2.0f + 90;
                 float ok_bottom = win_h / 2.0f - 70, ok_top = win_h / 2.0f - 30;
-                if (bx >= ok_left && bx <= ok_right && by >= ok_bottom && by <= ok_top) {
-                    printf("[arena client] requeuing for another match...\n");
-                    fflush(stdout);
-#ifdef _WIN32
-                    if (net_sock >= 0) closesocket(net_sock);
-#else
-                    if (net_sock >= 0) close(net_sock);
-#endif
-                    net_sock = -1;
-                    memset(&arena_state, 0, sizeof(arena_state));
-                    /* S170-148 bugfix: obstacles (and fountains, position-only/
-                       always-recomputed so no explicit call needed there) are
-                       never wire-synced -- the memset above just wiped this
-                       client's own local obstacles[] to all-zero with nothing to
-                       repopulate it, since server_broadcast() never sends this
-                       static layout in the first place. Was the real cause of
-                       "first game had jungle rocks and trees, subsequent games
-                       didn't" -- every match after the first requeue silently
-                       lost its jungle terrain. */
-                    arena_obstacles_reset_layout();
-                    memset(rings, 0, sizeof(rings));
-                    win_logged = 0;
-                    net_picked = 0;
-                    selected_unit_count = 0; /* 2026-07-30: a stale clone owner-index from the previous match means nothing in this one */
-                    net_phase = ARENA_PHASE_WAITING;
-                    draw_queuing_screen(win, win_w, win_h);
-                    int reconnected = queue_host ? net_find_and_connect(queue_host, queue_port)
-                                                  : net_connect(connect_host, connect_port);
-                    if (!reconnected) {
-                        fprintf(stderr, "[arena client] requeue failed -- matchmaker/bot pool may be down\n");
-                    } else {
-                        printf("[arena client] requeue connected -- hero slot %d\n", my_owner);
-                    }
-                    fflush(stdout);
-                }
+                if (bx >= ok_left && bx <= ok_right && by >= ok_bottom && by <= ok_top) do_requeue = 1; /* run after the events, below */
             }
             if (!net_mode && e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_r) {
                 if (observing) {
@@ -3735,6 +3709,61 @@ int main(int argc, char *argv[]) {
                     apm_record_action(now);
                 }
             }
+        }
+
+        /* Requeue (the OK button under YOU WIN / YOU LOSE) and the lobby watchdog (2026-11-30, founder on the Android client:
+           "i won and then i hit requeue and now its just stuck ... stuck looking at the center tower"). A lobby that never
+           starts (players that never connect: the bots used to miss their MATCH_FOUND right after a match, see arena_bot's
+           drain_socket) or a server gone quiet now requeues by itself instead of leaving an empty map up forever. */
+        if (net_mode && !observing && (queue_host || connect_host) && arena_state.winner == 0 && net_phase_since_ms) {
+            if (now - net_last_rx_ms > 12000) {
+                fprintf(stderr, "[arena client] no snapshots for 12s -- requeuing\n");
+                do_requeue = 1;
+            } else if (net_phase == ARENA_PHASE_WAITING && now - net_phase_since_ms > 45000) {
+                fprintf(stderr, "[arena client] lobby still not full after 45s -- requeuing\n");
+                do_requeue = 1;
+            }
+        }
+        if (do_requeue && net_mode && !observing) {
+            printf("[arena client] requeuing for another match...\n");
+            fflush(stdout);
+#ifdef _WIN32
+            if (net_sock >= 0) closesocket(net_sock);
+#else
+            if (net_sock >= 0) close(net_sock);
+#endif
+            net_sock = -1;
+            memset(&arena_state, 0, sizeof(arena_state));
+            /* S170-148 bugfix: obstacles (and fountains, position-only/
+               always-recomputed so no explicit call needed there) are
+               never wire-synced -- the memset above just wiped this
+               client's own local obstacles[] to all-zero with nothing to
+               repopulate it, since server_broadcast() never sends this
+               static layout in the first place. Was the real cause of
+               "first game had jungle rocks and trees, subsequent games
+               didn't" -- every match after the first requeue silently
+               lost its jungle terrain. */
+            arena_obstacles_reset_layout();
+            memset(rings, 0, sizeof(rings));
+            win_logged = 0;
+            net_picked = 0;
+            selected_unit_count = 0; /* 2026-07-30: a stale clone owner-index from the previous match means nothing in this one */
+            net_phase = ARENA_PHASE_WAITING;
+            draw_queuing_screen(win, win_w, win_h);
+            int reconnected = 0;
+            for (int attempt = 0; attempt < 3 && !reconnected; attempt++) /* a failed requeue tries again instead of leaving an empty map */
+                reconnected = queue_host ? net_find_and_connect(queue_host, queue_port)
+                                         : net_connect(connect_host, connect_port);
+            if (!reconnected) {
+                fprintf(stderr, "[arena client] requeue failed -- matchmaker/bot pool may be down; playing the local match\n");
+                net_mode = 0; /* never sit on a dead lobby: the local match instead, R restarts it */
+                arena_init();
+            } else {
+                printf("[arena client] requeue connected -- hero slot %d\n", my_owner);
+            }
+            fflush(stdout);
+            net_last_rx_ms = SDL_GetTicks();
+            net_phase_since_ms = net_last_rx_ms;
         }
 
         if (observing) {
