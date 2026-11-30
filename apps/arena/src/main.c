@@ -198,6 +198,22 @@ static int apm_compute(uint32_t now_ms) {
 static int net_sock = -1;
 static struct sockaddr_in net_server_addr;
 
+/* Waiting on the matchmaker / server welcome. Before the window exists (the desktop's --queue/--connect path) this is a plain
+ * sleep. Once g_net_wait_win is set (the Android app, which only queues after its window is up, and the post-match requeue),
+ * it also keeps the OS's events moving and the queuing screen on glass: Android's NativeActivity blocks its UI thread on the
+ * game thread consuming window/input changes, so a minute of plain SDL_Delay there reads as "app not responding". */
+static SDL_Window *g_net_wait_win = NULL;
+static int g_net_wait_w = 0, g_net_wait_h = 0;
+static void draw_queuing_screen(SDL_Window *win, int win_w, int win_h);
+static void net_wait_ms(int ms) {
+    if (g_net_wait_win) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) { /* queued input is dropped; nothing to act on while queuing */ }
+        draw_queuing_screen(g_net_wait_win, g_net_wait_w, g_net_wait_h);
+    }
+    SDL_Delay(ms);
+}
+
 /* g_supplied_ticket_hex (REDGARDEN_GUI_NORTHSTAR.md Milestone 3, 2026-07-31): a real,
  * already-minted ticket handed to this client externally -- GoblinFoxDragon/apps2/mud's
  * `battlegrounds` command mints one for a real DragonsNShit character via IDUNA and prints the
@@ -216,6 +232,11 @@ static const char *g_supplied_ticket_hex = NULL;
 static RgAccount g_rg_account;
 static int g_rg_use_sdk = 0;       /* --login-iduna: sign in through the IDUNA SSO SDK first (kanban #631) */
 static int g_rg_force_account = 0; /* --account: use the IDUNA account flow even if REDGARDEN_TICKET_SECRET is set */
+static int g_rg_auto_guest = 0;    /* --guest (and the Android app): no saved identity -> register an IDUNA guest, no browser */
+/* The Android app's default queue: the game box (play.okemily.com) R&D 10v10 matchmaker. An IP because net_* use inet_addr. */
+#ifndef RG_ANDROID_QUEUE_HOST
+#define RG_ANDROID_QUEUE_HOST "144.202.54.81"
+#endif
 
 static char iduna_host[128] = "127.0.0.1";
 static int iduna_port = 8080;
@@ -411,7 +432,7 @@ static int net_connect(const char *host, int port) {
                 return 1;
             }
         }
-        SDL_Delay(50);
+        net_wait_ms(50);
         if (tries % 10 == 0) {
             sendto(net_sock, buf, sizeof(buf), 0, (struct sockaddr *)&net_server_addr, sizeof(net_server_addr));
         }
@@ -460,7 +481,7 @@ static int net_find_and_connect(const char *mm_host, int mm_port) {
                 break;
             }
         }
-        SDL_Delay(100);
+        net_wait_ms(100);
         /* Resend every ~5s, not every tick -- same same-box retry-race
            reasoning as apps/arena_bot's wait_for_match (found live, S170-43):
            resending too eagerly can race the matchmaker's own near-instant
@@ -2933,6 +2954,10 @@ int main(int argc, char *argv[]) {
             g_supplied_ticket_hex = argv[++i];
         } else if (strcmp(argv[i], "--account") == 0) {
             g_rg_force_account = 1;
+        } else if (strcmp(argv[i], "--guest") == 0) {
+            /* --account, and with no saved identity register a fresh IDUNA guest directly (no browser). */
+            g_rg_force_account = 1;
+            g_rg_auto_guest = 1;
         } else if (strcmp(argv[i], "--login-iduna") == 0) {
             g_rg_use_sdk = 1;
             g_rg_force_account = 1;
@@ -2944,9 +2969,23 @@ int main(int argc, char *argv[]) {
             rg_account_file = argv[++i];
         }
     }
+    /* The Android app is launched with no arguments. It plays online: the R&D 10v10 bot pool on the game box, where 19
+       bots hold a match open for the 20th player, as a fresh IDUNA guest (the box only accepts IDUNA-minted tickets).
+       The queue runs once the window is up (see defer_net below); if it fails, the app plays the local match instead. */
+    int defer_net = 0;
+#ifdef __ANDROID__
+    if (argc <= 1) {
+        const char *qh = getenv("REDGARDEN_QUEUE_HOST");
+        queue_host = qh && *qh ? qh : RG_ANDROID_QUEUE_HOST;
+        g_rg_force_account = 1;
+        g_rg_auto_guest = 1;
+        defer_net = 1;
+    }
+#endif
     rg_account_init(&g_rg_account, rg_iduna_url, rg_connect_url, rg_account_file);
     rg_account_load(&g_rg_account);
     g_rg_account.use_sdk = g_rg_use_sdk;
+    g_rg_account.auto_guest = g_rg_auto_guest;
 #ifdef _WIN32
     /* Sockets need WSAStartup before any socket() call on Windows -- only
        needed if this run actually uses the network (--connect/--queue),
@@ -2958,7 +2997,9 @@ int main(int argc, char *argv[]) {
         WSAStartup(MAKEWORD(2, 2), &wsa);
     }
 #endif
-    if (connect_host) {
+    if (defer_net) {
+        /* connected after the window exists, below */
+    } else if (connect_host) {
         net_mode = 1;
         load_iduna_agent_config();
         if (!net_connect(connect_host, connect_port)) {
@@ -3062,6 +3103,22 @@ int main(int argc, char *argv[]) {
      * corrupt asset degrades the animation's exact source, never crashes the client. */
     g_windup_ease_loaded = gb_init("assets/anim/rotation_ease.gband", &g_windup_ease_clip);
 
+    if (defer_net) {
+        g_net_wait_win = win; g_net_wait_w = win_w; g_net_wait_h = win_h;
+        draw_queuing_screen(win, win_w, win_h);
+        net_mode = 1;
+        load_iduna_agent_config();
+        if (!net_find_and_connect(queue_host, queue_port)) {
+            fprintf(stderr, "Could not join a match via %s:%d -- playing the local match instead\n", queue_host, queue_port);
+            net_mode = 0;
+            queue_host = NULL;
+#ifdef _WIN32
+            if (net_sock >= 0) { closesocket(net_sock); net_sock = -1; }
+#else
+            if (net_sock >= 0) { close(net_sock); net_sock = -1; }
+#endif
+        }
+    }
     glEnable(GL_DEPTH_TEST);
 
     arena_init();

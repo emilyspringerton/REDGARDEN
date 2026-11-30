@@ -11,8 +11,13 @@ ship in the same `vX.Y.0` release as the Windows client.
 | `RedGarden_Android_build_*.apk` (**default**) | the framework's `android.app.NativeActivity` | `native/rg_sdl.c` | **none** (`hasCode="false"`) |
 | `RedGarden_Android_SDL_build_*.apk` (fallback) | SDL2's `SDLActivity` | real SDL2 | SDL's own glue (none of ours) |
 
-On first launch it plays a **local match against the built-in bots**, the same as running the desktop client with no arguments.
-Online play (`--queue`) isn't wired into the app yet.
+On launch it **plays online**: it queues on the game box's R&D 10v10 matchmaker (`144.202.54.81:7778`, override with env
+`REDGARDEN_QUEUE_HOST`), where 19 bots hold a match open for the 20th player. The box only accepts IDUNA-minted connect tickets,
+so on first launch the app registers a fresh IDUNA guest (`guest-register`, IDUNA picks the name; no browser) and saves it to
+`redgarden_account.txt` in the app's storage; later launches log the same guest back in. HTTPS goes through mbedTLS
+(`platform/rg_https.c`, system CA store, verification required) because Android has no curl. The queue starts once the
+window is up and shows the queuing screen while it waits (events keep moving, so no "not responding"); if IDUNA or the
+matchmaker can't be reached, the app plays the **local match against the built-in bots** instead.
 
 ## Controls (touch)
 | Finger | Does |
@@ -62,5 +67,9 @@ another needs an uninstall first. A release keystore fixes that.
   injected finger events walk the hero (tap on ground) and open the shop (SHOP button).
 - **Not yet verified:** a run on an Android device. gl4es on a real GPU, AAudio playback of the queued tones, and multi-touch
   pinch and orbit on glass have not been exercised.
-- **Limits:** arm64 only; local play only (no online queue or IDUNA sign-in in the app yet: the account flow shells out to
-  `curl` and a desktop browser); no controllers; the navigation bar stays visible on the no-Java build.
+- **Online (2026-11-30):** verified from the ops box with the same C (`rg_account.h` + `platform/rg_https.c`, built for the
+  host against the bundled mbedTLS): a fresh IDUNA guest, a ticket from `self-ticket`, then the live `:7778` pool matched it
+  at once and the arena server welcomed it into the 10v10 (~60 snapshot packets/s, both hero chunks). The NDK build of
+  `libredgarden.so` links. Not yet run on a device.
+- **Limits:** arm64 only; guest accounts only (no email/SSO linking in the app yet); no controllers; the navigation bar stays
+  visible on the no-Java build.

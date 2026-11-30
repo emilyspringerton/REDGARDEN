@@ -2,6 +2,13 @@
 
 ## 2026-11-30
 
+- feat(android): **the app joins the real 10v10 bot match.** With no arguments (how Android launches it) the client queues on
+  the game box's R&D matchmaker (144.202.54.81:7778, 19 bots waiting for a 20th) as a fresh IDUNA guest: `rg_account.h` gains
+  `auto_guest` (`guest-register`, no browser; also `--guest` on desktop) and a platform HTTP hook, which Android fills with
+  mbedTLS (`android/platform/rg_https.c`) because it has no curl. The queue waits behind the queuing screen with events
+  pumped (no ANR) and falls back to the local match if it fails. It was 1v1 before because the app only ever ran the local
+  demo; the box rejects the public test secret, so a real IDUNA ticket was the missing piece (no bot training needed).
+  Verified live end to end from the ops box; tests/test_rg_account.py covers the guest path (session: shankpit-og-android).
 - fix(android): **the app no longer crashes at start.** The first device run (SM-X238U, Android 16, the SDL build 457) sent this crash report to IDUNA: `libredgarden.so has no SDL_main`. `apps/arena/src/main.c` defined `SDL_MAIN_HANDLED`, so SDL never renamed `main`, and the launcher had nothing to call. Both APKs were affected, since they share the launcher. Now `SDL_MAIN_HANDLED` is defined only off Android. Checked with a local SDL APK build: `llvm-nm` shows `T SDL_main`. CI now checks that symbol in both APKs. The crash came before any network code, so the servers were not the cause.
 
 ## 2026-11-29

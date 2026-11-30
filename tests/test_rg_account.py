@@ -7,6 +7,7 @@ TOKEN = "eyJhbGciOiJFUzI1NiJ9.e30.sig_-ABC"
 TICKET = "ab" * 36
 SSO_JWT = "eyJhbGciOiJFUzI1NiJ9.player.sig"
 CALLS = []
+GUEST_PID = "77777777-2222-4333-8444-555555555555"
 
 class Stub(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -17,9 +18,14 @@ class Stub(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n).decode()
         CALLS.append((self.path, self.headers.get("Authorization"), body))
+        if self.path == "/api/v1/games/redgarden/guest-register":
+            if json.loads(body).get("display_name") != "":
+                return self._send(400, {"error": "expected the zero-friction empty name"})
+            return self._send(201, {"player_id": GUEST_PID, "guest_secret": "c0ffee" * 8, "display_name": "Asset-TEST",
+                                    "token": TOKEN, "expires_at": 4102444800, "account_state": "guest", "tickets": 0})
         if self.path == "/api/v1/games/redgarden/guest-login":
             d = json.loads(body)
-            if d.get("guest_secret") == "goodsecret":
+            if d.get("guest_secret") in ("goodsecret", "c0ffee" * 8):
                 return self._send(200, {"player_id": d["player_id"], "display_name": "Ada", "token": TOKEN,
                                         "expires_at": 4102444800, "account_state": "guest"})
             return self._send(401, {"error": "invalid credentials"})
@@ -153,6 +159,22 @@ if res:
     ex = [c for c in CALLS if c[0] == "/api/v1/games/redgarden/sso-exchange"]
     check(len(ex) == 1 and ex[0][1] == "Bearer " + SSO_JWT, "sdk: sso-exchange called once with the IDUNA player JWT")
     check(os.path.exists(acct) and "token=" + TOKEN in open(acct).read(), "sdk: game token persisted")
+
+# --- G: auto_guest (the Android app, --guest): no saved identity -> guest-register -> ticket, no browser; next run reuses it ---
+acct = os.path.join(tmp, "g.txt")
+CALLS.clear()
+r = subprocess.run([exe, BASE, acct, "2", "guest"], capture_output=True, text=True, timeout=30)
+check(r.returncode == 0 and ("TICKET " + TICKET) in r.stdout, "auto_guest: a fresh install mints a ticket (rc=%d out=%r err=%r)" % (r.returncode, r.stdout, r.stderr[-200:]))
+check(("PID " + GUEST_PID) in r.stdout and "NAME Asset-TEST" in r.stdout, "auto_guest: IDUNA's generated name and player id")
+check([c[0] for c in CALLS] == ["/api/v1/games/redgarden/guest-register", "/api/v1/redgarden/self-ticket"], "auto_guest: register then ticket, nothing else (%r)" % [c[0] for c in CALLS])
+check("opening" not in r.stderr, "auto_guest: no browser")
+saved = open(acct).read()
+check(("player_id=" + GUEST_PID) in saved and "secret=" + "c0ffee" * 8 in saved, "auto_guest: the new guest is saved")
+CALLS.clear()
+with open(acct) as f: lines = [l for l in f if not l.startswith("token=")]
+open(acct, "w").write("".join(lines) + "token=\n")
+r = subprocess.run([exe, BASE, acct, "2", "guest"], capture_output=True, text=True, timeout=30)
+check(r.returncode == 0 and not any(c[0].endswith("guest-register") for c in CALLS), "auto_guest: a second launch logs the saved guest back in, no new account (%r)" % [c[0] for c in CALLS])
 
 print("\n%d failure(s)" % len(fails))
 sys.exit(1 if fails else 0)

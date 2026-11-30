@@ -69,6 +69,7 @@ typedef struct {
     int  login_timeout_s;   /* how long to wait for the browser callback */
     int  use_sdk;           /* 1 = sign in straight through the IDUNA SSO SDK (iduna_login.h), then sso-exchange */
     char sso_base[160];     /* IDUNA origin the SDK opens, default https://iam.okemily.com (env REDGARDEN_SSO_BASE) */
+    int  auto_guest;        /* 1 = no saved identity: guest-register a new one directly (no browser; the Android app, --guest) */
 } RgAccount;
 
 /* ---- small helpers ---- */
@@ -242,7 +243,14 @@ static void rg_account_save(const RgAccount *a) {
 #endif
 }
 
-/* ---- HTTP via curl ---- */
+/* ---- HTTP via curl (or the platform's own HTTPS client) ---- */
+
+#ifdef RG_ACCOUNT_PLATFORM_HTTP
+/* A platform with no curl to shell out to (Android: android/platform/rg_https.c, mbedTLS) supplies the request itself.
+   Same contract as rg_http: 0 on transport success with the HTTP status in *status and the body in resp. */
+int rg_platform_http(const char *base_url, const char *method, const char *path, const char *bearer,
+                     const char *body, char *resp, size_t resp_n, int *status);
+#endif
 
 /* Returns 0 on transport success (status in *status), -1 otherwise. method is GET/POST. */
 static int rg_http(const RgAccount *a, const char *method, const char *path, const char *bearer,
@@ -251,6 +259,9 @@ static int rg_http(const RgAccount *a, const char *method, const char *path, con
     resp[0] = '\0';
     if (!rg_safe_url(a->base_url) || !rg_safe_chars(path, "/._-?=&")) return -1;
     if (bearer && *bearer && !rg_safe_chars(bearer, "._-")) return -1;
+#ifdef RG_ACCOUNT_PLATFORM_HTTP
+    return rg_platform_http(a->base_url, method, path, bearer, body, resp, resp_n, status);
+#endif
 
     char tmp[300] = "";
     if (body) {
@@ -456,6 +467,32 @@ static int rg_sdk_login(RgAccount *a, int open_browser) {
 
 /* ---- token + ticket ---- */
 
+/* auto_guest: a fresh guest straight from IDUNA (guest-register with an empty display_name, which IDUNA fills with a
+   generated one). No browser and no name prompt, so a phone or a headless client can play at once; the saved
+   player_id + guest_secret bring the same player back next launch. 1 = signed in. */
+static int rg_guest_register(RgAccount *a) {
+    char resp[4096], pid[48], sec[72], tok[1700], nm[48];
+    int st = 0;
+    long exp = 0;
+    if (rg_http(a, "POST", "/api/v1/games/redgarden/guest-register", NULL, "{\"display_name\":\"\"}", resp, sizeof resp, &st) != 0) {
+        fprintf(stderr, "REDGARDEN: IDUNA unreachable (%s)\n", a->base_url);
+        return 0;
+    }
+    if (st != 200 && st != 201) { fprintf(stderr, "REDGARDEN: guest-register refused (HTTP %d)\n", st); return 0; }
+    if (!rg_json_str(resp, "player_id", pid, sizeof pid) || !rg_json_str(resp, "guest_secret", sec, sizeof sec) ||
+        !rg_json_str(resp, "token", tok, sizeof tok) || !rg_safe_chars(pid, "-") || !rg_safe_chars(sec, "")) {
+        fprintf(stderr, "REDGARDEN: guest-register reply malformed\n");
+        return 0;
+    }
+    snprintf(a->player_id, sizeof a->player_id, "%s", pid);
+    snprintf(a->secret, sizeof a->secret, "%s", sec);
+    snprintf(a->token, sizeof a->token, "%s", tok);
+    if (rg_json_str(resp, "display_name", nm, sizeof nm)) snprintf(a->name, sizeof a->name, "%s", nm);
+    rg_json_long(resp, "expires_at", &exp);
+    a->exp = exp;
+    return 1;
+}
+
 /* Make sure a.token is a currently-valid player token. 1 = ok. */
 static int rg_ensure_token(RgAccount *a) {
     time_t now = time(NULL);
@@ -487,6 +524,12 @@ static int rg_ensure_token(RgAccount *a) {
             fprintf(stderr, "REDGARDEN: IDUNA unreachable (is curl installed? is %s up?)\n", a->base_url);
             return 0; /* offline: do not pop a browser that cannot work either */
         }
+    }
+    if (a->auto_guest) {
+        if (!rg_guest_register(a)) return 0;
+        rg_account_save(a);
+        fprintf(stderr, "REDGARDEN: new guest %s (%s)\n", a->name, a->player_id);
+        return 1;
     }
     if (a->use_sdk && rg_sdk_login(a, 1)) {
         rg_account_save(a);

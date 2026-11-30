@@ -61,11 +61,12 @@ add_library(redgarden SHARED
     ${ARENA_FILES}
     ${RG}/packages/simulation/touch_rules.c        # PARENA mod: what a finger means
     ${CMAKE_CURRENT_LIST_DIR}/platform/rg_touch.c
-    ${CMAKE_CURRENT_LIST_DIR}/platform/rg_android.c)
+    ${CMAKE_CURRENT_LIST_DIR}/platform/rg_android.c
+    ${CMAKE_CURRENT_LIST_DIR}/platform/rg_https.c)     # IDUNA account calls over mbedTLS (no curl on Android)
 target_include_directories(redgarden PRIVATE ${RG}/packages ${RG}/packages/simulation ${DEPS}/inc ${DEPS}/gl4es/include)
-target_compile_definitions(redgarden PRIVATE _DEFAULT_SOURCE)
+target_compile_definitions(redgarden PRIVATE _DEFAULT_SOURCE RG_ACCOUNT_PLATFORM_HTTP)
 target_compile_options(redgarden PRIVATE -std=c99 -O2 -w -fno-strict-aliasing ${ARENA_INCLUDES})
-target_link_libraries(redgarden PRIVATE SDL2 GL m log android dl)
+target_link_libraries(redgarden PRIVATE SDL2 GL m log android dl mbedtls mbedx509 mbedcrypto)  # mbedtls: added below
 
 # --- the launcher: libmain.so. Crash capture + automatic upload to IDUNA, then dlopen()s the game -----------------------------
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
