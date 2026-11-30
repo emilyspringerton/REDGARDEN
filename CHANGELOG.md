@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-11-30
+
+- fix(android): **the app no longer crashes at start.** The first device run (SM-X238U, Android 16, the SDL build 457) sent this crash report to IDUNA: `libredgarden.so has no SDL_main`. `apps/arena/src/main.c` defined `SDL_MAIN_HANDLED`, so SDL never renamed `main`, and the launcher had nothing to call. Both APKs were affected, since they share the launcher. Now `SDL_MAIN_HANDLED` is defined only off Android. Checked with a local SDL APK build: `llvm-nm` shows `T SDL_main`. CI now checks that symbol in both APKs. The crash came before any network code, so the servers were not the cause.
+
 ## 2026-11-29
 
 - fix(ci): **releases flow again.** Since 2026-11-24 the Linux build step failed on every push, so the Tag & Release job (which needs `build` and `android`) never ran. As a result, no release carried the Android APKs, and none has existed since v0.60.0. The cause was that `apps/arena_server/src/main.c` called `arena_corpus_record` without including `arena_ai_bridge.h`; the runner's gcc 14 makes an implicit declaration an error, while gcc 13 only warns. The fix adds the include. Both build scripts pass with `-Werror=implicit-function-declaration` against Ubuntu noble's SDL2/GL packages. The CI build step now also raises its compiler errors as annotations, which is how this cause was found.

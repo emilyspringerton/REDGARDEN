@@ -6,7 +6,11 @@
  * installed): a shader pipeline only needs GL/gl.h + SDL_GL_GetProcAddress
  * function loading, no GLU, no GLEW/GLAD.
  */
+/* Android: SDL must rename main to SDL_main -- the launcher (android/launcher/launcher.c) dlsym()s SDL_main in libredgarden.so,
+ * and with SDL_MAIN_HANDLED there was none ("libredgarden.so has no SDL_main", the crash at start on the first device run). */
+#ifndef __ANDROID__
 #define SDL_MAIN_HANDLED
+#endif
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_opengl.h>
 #include <SDL2/SDL_opengl_glext.h>

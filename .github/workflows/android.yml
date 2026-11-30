@@ -91,6 +91,10 @@ jobs:
           for apk in dist/RedGarden_Android_*.apk; do
             unzip -l "$apk" | grep -E "lib/arm64-v8a/(libmain|libredgarden|libSDL2|libGL)\.so"
             unzip -l "$apk" | grep -E "assets/(asset_manifest\.txt|assets/goldenband/tyler_body\.gmesh)"
+            # the launcher dlsym()s SDL_main in the game (a missing one was the crash at start on the first device run)
+            rm -rf /tmp/apkso && unzip -q "$apk" 'lib/arm64-v8a/libredgarden.so' -d /tmp/apkso
+            "$ANDROID_HOME/ndk/26.3.11579264/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only \
+              /tmp/apkso/lib/arm64-v8a/libredgarden.so | grep -w SDL_main
           done
           NOJAVA="$(ls dist/RedGarden_Android_build_*.apk)"
           "$AAPT2" dump xmltree "$NOJAVA" --file AndroidManifest.xml > /tmp/manifest.txt
