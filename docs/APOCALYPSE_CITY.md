@@ -1,6 +1,7 @@
 # Apocalypse City: BIG_O as a 10v10 REDGARDEN map
 
-*2026-12-22. Status: PROPOSAL, no code. Waiting on the founder's call on "Which game" below.*
+*2026-12-22. Status: SUPERSEDED the same day, no code. The founder wants the shooter ("your horder fights my
+horde"), so it is being built in SHANKPIT: `SHANKPIT/docs/BIGO_WAR_NORTHSTAR.md`. Kept for what it found out about both codebases.*
 
 Founder: "basically we want to make the BIG_O game mode (the megabonkification of shankpit) and bring it to redgarden 10v10
 parity im not sure what that looks like exactly ... shankpit bigo as it stands right now is not multiplayer so what if redgarden

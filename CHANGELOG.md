@@ -4,6 +4,7 @@
 
 - docs: `docs/APOCALYPSE_CITY.md`, a proposal for BIG_O's city as a 10v10 map (founder: "what if redgarden was set in this crazy
   apocalypse city?"). No code.
+- docs: that proposal is superseded: the founder wants the shooter, so it is SHANKPIT's `docs/BIGO_WAR_NORTHSTAR.md`.
 
 ## 2026-11-30
 
