@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-22
+
+- docs: `docs/APOCALYPSE_CITY.md`, a proposal for BIG_O's city as a 10v10 map (founder: "what if redgarden was set in this crazy
+  apocalypse city?"). No code.
+
 ## 2026-11-30
 
 - fix(arena_bot, arena): **requeue after a match no longer leaves you stuck on an empty map.** Founder on the Android client: "i won and then i hit requeue and now its just stuck". This was reproduced live on the game box with a headless client: a full 12-minute match, then a requeue. The matchmaker matched it instantly, but none of the 19 bots ever connected, and the lobby sat at 1/20 until its 60 s timeout. The cause is that a finished match server keeps broadcasting for about a second (about 180 packets) into each bot's reused UDP socket, and the bot's waits read one packet per 100 ms. The next `MATCH_FOUND` therefore sat about 18 s behind the backlog, or was dropped when the buffer filled. Bots now drain the socket before queueing and on every wait tick (`drain_socket`). The client also gets a lobby watchdog: no snapshots for 12 s, or a lobby still waiting after 45 s, triggers an automatic requeue. A failed requeue retries three times and then falls back to the local match, never an empty map. The new `tests/test_bot_requeue_flood.py` replays the flood against fake matchmaker and server sockets: the old bot never connects (40 s), the fixed one connects in 0.10 s. CI now runs it with `test_rg_account.py`. (session: shankpit-og-android)
