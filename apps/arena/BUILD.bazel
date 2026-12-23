@@ -13,6 +13,7 @@ cc_binary(
     deps = [
         "//packages/common:common_headers",
         "//packages/goldenband",
+        "//packages/render:hero_bodies",
         "//packages/simulation:arena_ai_bridge",
         "//packages/simulation:arena_game",
         "//packages/simulation:camera_unify",

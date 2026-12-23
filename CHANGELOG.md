@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-23
+
+- feat(arena): **eight heroes have bodies of their own** (founder: "hero looks do a full treatment ... check TYLER hero bible for
+  the lore"): Unicorn, Duck, Doc Wheel, Morrigan, Gary, Beleth, Michael, Gunnr. They walk, breathe, strike a pose when they cast (a
+  cooldown that jumps up is the cast) and wear their own colours; the relationship colour (cyan you, blue ally, red enemy) is now
+  the rim around them and one thing they wear. Everything is in `packages/render/hero_bodies.c`, plain C with no GL, and SHANKPIT's
+  APOCALYPSE_CITY draws a byte-for-byte copy. `tools/hero_sheet.c` draws them to a picture without a GPU;
+  `tests/test_hero_bodies.c` checks them. The other heroes keep their box models for now. Seen in the Linux client under Xvfb;
+  not run on Windows or a phone (session: claude-20261223-hero-bodies).
+
 ## 2026-12-22
 
 - docs: `docs/APOCALYPSE_CITY.md`, a proposal for BIG_O's city as a 10v10 map (founder: "what if redgarden was set in this crazy

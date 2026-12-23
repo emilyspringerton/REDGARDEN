@@ -47,6 +47,7 @@
 #include "../../../packages/goldenband/gband.h"
 #include "../../../packages/goldenband/gband_rig.h"
 #include "../../../packages/goldenband/gband_mesh_rig.h"
+#include "../../../packages/render/hero_bodies.h"
 
 /* ---------------- Android (android/README.md): same C client, fingers instead of a mouse ----------------
  * The APK compiles this file unchanged except for these __ANDROID__ hooks. Fingers become the mouse clicks, wheel and keys
@@ -1265,8 +1266,9 @@ static const char *VS_OUTLINE_SRC =
     "}\n";
 static const char *FS_OUTLINE_SRC =
     "#version 120\n"
+    "uniform vec4 uOutlineColor;\n"
     "void main() {\n"
-    "    gl_FragColor = vec4(0.05, 0.05, 0.08, 1.0);\n"
+    "    gl_FragColor = uOutlineColor;\n"
     "}\n";
 #else
 static const char *VS_SRC =
@@ -1331,9 +1333,10 @@ static const char *VS_OUTLINE_SRC =
 
 static const char *FS_OUTLINE_SRC =
     "#version 150\n"
+    "uniform vec4 uOutlineColor;\n"
     "out vec4 fragColor;\n"
     "void main() {\n"
-    "    fragColor = vec4(0.05, 0.05, 0.08, 1.0);\n"
+    "    fragColor = uOutlineColor;\n"
     "}\n";
 #endif /* RG_GLSL120 */
 
@@ -1345,6 +1348,8 @@ static const char *FS_OUTLINE_SRC =
 static GLuint g_outline_prog = 0;
 static GLint g_outline_loc_mvp = -1;
 static GLint g_outline_loc_width = -1;
+static GLint g_outline_loc_color = -1;   /* near-black, except while a hero's own body is drawn (draw_hero_body) */
+#define OUTLINE_INK 0.05f, 0.05f, 0.08f, 1.0f
 /* The main cel-shaded program's handle -- draw_hero_box_facing needs this
  * to switch back after its outline pre-pass runs on g_outline_prog, since
  * glUseProgram_(prog) is otherwise only ever called once per frame, well
@@ -1783,6 +1788,94 @@ static void draw_hero_model(ArenaHeroID hero_id, float hero_x, float hero_z, flo
             break;
     }
 #undef BOX
+}
+
+/* ---- heroes with a body of their own: packages/render/hero_bodies.c, the same file SHANKPIT draws (2026-12-23) ----
+ * Founder: "hero looks do a full treatment ... check TYLER hero bible for the lore". Their colours are their own now, so whose side
+ * a hero is on is said by the rim around them and by what they wear in it (a sash, a pocket square, a shield's face), in the same
+ * relationship colour the plain boxes use. A hero hero_bodies.c does not know keeps its boxes (draw_hero_model). */
+#define HERO_BODY_SCALE 0.21f            /* a body is about 7 of its own units tall */
+#define HERO_CAST_MS 620
+static Mesh g_hero_shape[HB_SHAPES];
+static HeroWalk g_hero_walk[ARENA_HEROES_ARRAY_SIZE];
+static struct { int cd[3], act; unsigned at_ms; } g_hero_cast[ARENA_HEROES_ARRAY_SIZE];
+typedef struct { Mat4 world, vp; GLint loc_mvp, loc_model, loc_color; float rim[4], alpha; int rim_pass, flat; } HeroPen;
+
+static int hero_body_for(ArenaHeroID id) {
+    switch (id) {
+        case ARENA_HERO_UNICORN: return HB_UNICORN;
+        case ARENA_HERO_DUCK: return HB_DUCK;
+        case ARENA_HERO_DOC_WHEEL: return HB_DOC_WHEEL;
+        case ARENA_HERO_MORRIGAN: return HB_MORRIGAN;
+        case ARENA_HERO_GARY: return HB_GARY;
+        case ARENA_HERO_BELETH: return HB_BELETH;
+        case ARENA_HERO_MICHAEL: return HB_MICHAEL;
+        case ARENA_HERO_GUNNR: return HB_GUNNR;
+        default: return -1;
+    }
+}
+static void hero_pen(void *ctx, int shape, const float m[16], const float rgb[3], int glow) {
+    HeroPen *q = (HeroPen *)ctx;
+    Mat4 part, model, mvp;
+    memcpy(part.m, m, sizeof part.m);
+    model = mat4_multiply(&q->world, &part);
+    mvp = mat4_multiply(&q->vp, &model);
+    if ((q->rim_pass || glow) && g_outline_prog) {        /* one flat colour: the rim, or something that gives its own light */
+        if (!q->flat) { glUseProgram_(g_outline_prog); glUniform1f_(g_outline_loc_width, 0.0f); q->flat = 1; }
+        if (q->rim_pass) glUniform4f_(g_outline_loc_color, q->rim[0], q->rim[1], q->rim[2], q->alpha);
+        else glUniform4f_(g_outline_loc_color, rgb[0], rgb[1], rgb[2], q->alpha);
+        glUniformMatrix4fv_(g_outline_loc_mvp, 1, GL_FALSE, mvp.m);
+    } else {
+        if (q->flat) { glUseProgram_(g_main_prog); q->flat = 0; }
+        glUniform4f_(q->loc_color, rgb[0], rgb[1], rgb[2], q->alpha);
+        glUniformMatrix4fv_(q->loc_mvp, 1, GL_FALSE, mvp.m);
+        glUniformMatrix4fv_(q->loc_model, 1, GL_FALSE, model.m);
+    }
+    draw_mesh(&g_hero_shape[shape]);
+}
+/* slot: its place in arena_state.heroes. rim: whose it is. Returns 0 if this hero has no body yet */
+static int draw_hero_body(const ArenaHero *h, int slot, float facing_rad, float squish, const float rim[3], float alpha, const Mat4 *vp,
+                          GLint loc_mvp, GLint loc_model, GLint loc_color) {
+    int body = hero_body_for(h->hero_id), k;
+    unsigned now = SDL_GetTicks();
+    const int cd[3] = { h->q_cooldown_ms, h->w_cooldown_ms, h->r_cooldown_ms };
+    float wide = 2.0f - squish;
+    HeroPose p;
+    HeroPen pen;
+    GLboolean depth_on;
+    if (body < 0) return 0;
+    memset(&p, 0, sizeof p);
+    p.id = slot; p.now_ms = now; p.walk = &g_hero_walk[slot];
+    p.x = h->x / HERO_BODY_SCALE; p.z = h->z / HERO_BODY_SCALE;
+    memcpy(p.team, rim, sizeof p.team);
+    for (k = 0; k < 3; k++) {                             /* a cooldown that went up is a cast: all the wire tells us about it */
+        if (cd[k] > g_hero_cast[slot].cd[k] + 300) { g_hero_cast[slot].act = hero_body_act(body, k); g_hero_cast[slot].at_ms = now; }
+        g_hero_cast[slot].cd[k] = cd[k];
+    }
+    if (g_hero_cast[slot].act && now - g_hero_cast[slot].at_ms < HERO_CAST_MS) {
+        p.act = g_hero_cast[slot].act; p.act_t = (float)(now - g_hero_cast[slot].at_ms) / (float)HERO_CAST_MS;
+    }
+    if (wide < 0.4f) wide = 0.4f;
+    {
+        Mat4 t = mat4_translate(h->x, 0.0f, h->z), r = mat4_rotate_y(facing_rad), sc = mat4_scale(HERO_BODY_SCALE * wide, HERO_BODY_SCALE * squish, HERO_BODY_SCALE * wide), tr = mat4_multiply(&t, &r);
+        pen.world = mat4_multiply(&tr, &sc);
+    }
+    pen.vp = *vp; pen.loc_mvp = loc_mvp; pen.loc_model = loc_model; pen.loc_color = loc_color;
+    memcpy(pen.rim, rim, sizeof(float) * 3); pen.rim[3] = 1.0f;
+    pen.alpha = alpha; pen.flat = 0;
+    hero_body_walk(body, &p);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depth_on);
+    if (g_outline_prog) {
+        pen.rim_pass = 1;
+        glDepthMask(GL_FALSE); glEnable(GL_CULL_FACE); glCullFace(GL_FRONT);
+        hero_body_draw(body, &p, 0.34f, hero_pen, &pen, NULL);
+        glCullFace(GL_BACK); glDisable(GL_CULL_FACE); glDepthMask(depth_on);
+    }
+    pen.rim_pass = 0;
+    hero_body_draw(body, &p, 0.0f, hero_pen, &pen, NULL);
+    if (g_outline_prog) { glUseProgram_(g_outline_prog); glUniform4f_(g_outline_loc_color, OUTLINE_INK); }
+    glUseProgram_(g_main_prog);
+    return 1;
 }
 
 /* ---------------- tiny immediate-mode HUD text (ported from apps/lobby) ---------------- */
@@ -3075,6 +3168,11 @@ int main(int argc, char *argv[]) {
     g_outline_prog = link_program(VS_OUTLINE_SRC, FS_OUTLINE_SRC);
     g_outline_loc_mvp = glGetUniformLocation_(g_outline_prog, "uOutlineMVP");
     g_outline_loc_width = glGetUniformLocation_(g_outline_prog, "uOutlineWidth");
+    g_outline_loc_color = glGetUniformLocation_(g_outline_prog, "uOutlineColor");
+    glUseProgram_(g_outline_prog);
+    glUniform4f_(g_outline_loc_color, OUTLINE_INK);
+    glUseProgram_(0);
+    for (int hb = 0; hb < HB_SHAPES; hb++) { const float *hv; int hn = hero_body_shape(hb, &hv); g_hero_shape[hb] = upload_mesh(hv, hn); }
 
     build_ring_mesh(0.8f, 1.0f);
     build_disc_mesh(); /* S170-200 */
@@ -4215,13 +4313,9 @@ int main(int argc, char *argv[]) {
                depth writes, same convention as the ring/flash effects below. */
             int is_intangible = h->intangible_ms > 0;
             float alpha = is_intangible ? 0.35f : 1.0f;
-            if (i == my_owner) {
-                glUniform4f_(loc_color, 0.1f, 0.8f, 0.95f, alpha); /* my hero: bright cyan */
-            } else if (h->team == arena_state.heroes[my_owner].team) {
-                glUniform4f_(loc_color, 0.15f, 0.35f, 0.95f, alpha); /* teammate: blue */
-            } else {
-                glUniform4f_(loc_color, 0.95f, 0.25f, 0.15f, alpha); /* enemy: red */
-            }
+            static const float REL_RGB[3][3] = { { 0.1f, 0.8f, 0.95f }, { 0.15f, 0.35f, 0.95f }, { 0.95f, 0.25f, 0.15f } }; /* my hero: bright cyan; teammate: blue; enemy: red */
+            const float *rel = REL_RGB[i == my_owner ? 0 : h->team == arena_state.heroes[my_owner].team ? 1 : 2];
+            glUniform4f_(loc_color, rel[0], rel[1], rel[2], alpha);
             if (is_intangible) {
                 glEnable(GL_BLEND);
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -4250,7 +4344,8 @@ int main(int argc, char *argv[]) {
                    they somehow did, the windup wins, since it's tied to a real in-progress
                    server-authoritative cast rather than a one-off cosmetic bounce. */
                 float squish = abraham_windup_active[i] ? abraham_windup_squish(abraham_windup_age_ms[i]) : compute_squish(i);
-                draw_hero_model(h->hero_id, h->x, h->z, hero_facing_rad[i], squish, &vp, loc_mvp, loc_model, &cube_mesh);
+                if (!draw_hero_body(h, i, hero_facing_rad[i], squish, rel, alpha, &vp, loc_mvp, loc_model, loc_color))
+                    draw_hero_model(h->hero_id, h->x, h->z, hero_facing_rad[i], squish, &vp, loc_mvp, loc_model, &cube_mesh);
             }
             if (is_intangible) {
                 glDepthMask(GL_TRUE);

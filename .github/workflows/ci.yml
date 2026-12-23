@@ -126,6 +126,7 @@ jobs:
             packages/goldenband/gskel.c \
             packages/goldenband/gmesh.c \
             packages/goldenband/gband_mesh_rig.c \
+            packages/render/hero_bodies.c \
             -I./sdl2_mingw/include \
             -Ipackages \
             -L./sdl2_mingw/lib \

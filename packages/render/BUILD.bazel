@@ -1,0 +1,10 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+# The heroes' models: shapes and poses, no GL. SHANKPIT carries a byte-for-byte copy (scripts/sync_hero_bodies.sh there).
+cc_library(
+    name = "hero_bodies",
+    srcs = ["hero_bodies.c"],
+    hdrs = ["hero_bodies.h"],
+    linkopts = ["-lm"],
+    visibility = ["//visibility:public"],
+)

@@ -39,6 +39,12 @@ gcc -std=c99 -O2 -Wall -Wextra -I"${ROOT_DIR}/packages" \
   "${ROOT_DIR}/tests/test_mat4.c" \
   -lm
 
+# The heroes' models (packages/render/hero_bodies.c): shapes, poses and bounds, no screen needed.
+gcc -std=c99 -O2 -Wall -Wextra -pedantic \
+  -o "${BUILD_DIR}/test_hero_bodies" \
+  "${ROOT_DIR}/tests/test_hero_bodies.c" "${ROOT_DIR}/packages/render/hero_bodies.c" \
+  -lm
+
 # Observer mode replay parser/player (NORTHSTAR §12 Phase C, S170-30) --
 # same headless-testable reasoning as test_arena_game above.
 gcc -std=c99 -O2 -Wall -Wextra -I"${ROOT_DIR}/packages" \
@@ -372,6 +378,7 @@ gcc -std=c99 -O2 -Wall -Wextra -I"${ROOT_DIR}/packages" \
 "${BUILD_DIR}/test_cart_delivery"
 "${BUILD_DIR}/test_damage_log"
 "${BUILD_DIR}/test_mat4"
+"${BUILD_DIR}/test_hero_bodies"
 "${BUILD_DIR}/test_arena_replay"
 "${BUILD_DIR}/test_arena_ai_bridge"
 "${BUILD_DIR}/test_gpt2_infer"
