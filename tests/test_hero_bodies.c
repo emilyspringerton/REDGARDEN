@@ -7,10 +7,10 @@
 static int passed, failed;
 #define OK(c, ...) do { if (c) passed++; else { failed++; printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-typedef struct { int n, bad, glow; float lo[3], hi[3]; unsigned hash; } Seen;
+typedef struct { int n, tris, bad, glow; float lo[3], hi[3]; unsigned hash; } Seen;
 static void see(void *ctx, int shape, const float m[16], const float rgb[3], int glow) {
     Seen *s = (Seen *)ctx; const float *v; int n = hero_body_shape(shape, &v), i, k;
-    s->n++; s->glow += glow != 0;
+    s->n++; s->tris += n / 3; s->glow += glow != 0;
     for (k = 0; k < 16; k++) { if (!(fabsf(m[k]) < 100.0f)) s->bad++; s->hash = s->hash * 31u + (unsigned)(int)(m[k] * 512.0f); }
     for (k = 0; k < 3; k++) if (!(rgb[k] >= 0.0f && rgb[k] <= 1.0f)) s->bad++;
     for (i = 0; i < n; i++) for (k = 0; k < 3; k++) {
@@ -30,7 +30,7 @@ int main(void) {
     int h, a, i;
     for (i = 0; i < HB_SHAPES; i++) {
         const float *v; int n = hero_body_shape(i, &v), k, unit = 1;
-        OK(n > 0 && n % 3 == 0, "shape %d has %d vertices", i, n);
+        OK(n > 0 && n % 3 == 0 && n <= 60, "shape %d has %d vertices", i, n);
         for (k = 0; k < n; k++) if (fabsf(len3(v + k * 6 + 3) - 1.0f) > 0.01f) unit = 0;
         OK(unit, "shape %d has a normal that is not one long", i);
     }
@@ -42,6 +42,7 @@ int main(void) {
         hero_body_walk(h, &p);
         idle = look(h, &p, 0.0f, hand);
         OK(idle.n > 25 && !idle.bad, "%s: %d parts, %d bad", who, idle.n, idle.bad);
+        OK(idle.tris <= HERO_TRIS, "%s is not ultra low poly: %d triangles", who, idle.tris);
         OK(idle.lo[1] > -0.45f && idle.lo[1] < 0.35f, "%s stands at %.2f", who, idle.lo[1]);
         OK(idle.hi[1] > 4.5f && idle.hi[1] < 13.5f, "%s is %.2f tall", who, idle.hi[1]);
         rim = look(h, &p, 0.3f, NULL);
@@ -56,7 +57,7 @@ int main(void) {
         /* every pose holds together, and every cast can be seen */
         for (a = HB_ACT_NONE; a <= HB_ACT_RAISE; a++) for (i = 0; i <= 10; i++) {
             p.act = a; p.act_t = (float)i / 10.0f; s = look(h, &p, 0.0f, NULL);
-            if (s.bad || s.lo[1] < -1.2f || s.hi[1] > 16.0f) { OK(0, "%s act %d at %.1f: %d bad, %.2f..%.2f", who, a, (double)p.act_t, s.bad, s.lo[1], s.hi[1]); break; }
+            if (s.bad || s.tris > HERO_TRIS + 60 || s.lo[1] < -1.2f || s.hi[1] > 16.0f) { OK(0, "%s act %d at %.1f: %d triangles, %d bad, %.2f..%.2f", who, a, (double)p.act_t, s.tris, s.bad, s.lo[1], s.hi[1]); break; }
         }
         for (i = 0; i < 3; i++) {
             Seen still; int act = hero_body_act(h, i);

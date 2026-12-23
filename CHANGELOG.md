@@ -2,6 +2,10 @@
 
 ## 2026-12-23
 
+- feat(arena): **the heroes are ultra low poly** (founder: "LOW POLY / ULTRA LOW POLY"). Rebuilt from 29 to 47 big flat facets each:
+  278 to 394 triangles, was 1,800 to 4,500. Six-sided cylinders, 20-triangle balls, and a new shape, the card (two triangles),
+  for eyes, badges and stripes. `HERO_TRIS` (400) is the budget and the test holds every hero to it. Same poses, same team colours
+  (session: claude-20261223-hero-bodies).
 - feat(arena): **eight heroes have bodies of their own** (founder: "hero looks do a full treatment ... check TYLER hero bible for
   the lore"): Unicorn, Duck, Doc Wheel, Morrigan, Gary, Beleth, Michael, Gunnr. They walk, breathe, strike a pose when they cast (a
   cooldown that jumps up is the cast) and wear their own colours; the relationship colour (cyan you, blue ally, red enemy) is now

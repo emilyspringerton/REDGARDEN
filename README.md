@@ -25,7 +25,7 @@ comments in `apps/arena/src/main.c` and left implicit across every hero entry in
 | **R** | Restart the match. Local practice mode only (against the built-in bot) — disabled entirely once you're in a real networked match, since a real match has other players in it. |
 | **Click "OK"** | After a match ends (win or loss), requeues you for another one. Networked mode only. |
 
-**Hero models:** Unicorn, Duck, Doc Wheel, Morrigan, Gary, Beleth, Michael and Gunnr have full bodies (`packages/render/hero_bodies.c`,
+**Hero models:** Unicorn, Duck, Doc Wheel, Morrigan, Gary, Beleth, Michael and Gunnr have full, ultra low poly bodies (under 400 triangles each; `packages/render/hero_bodies.c`,
 looks from TYLER's `multiverse_heroes.md`), shared byte for byte with SHANKPIT; Tyler has his skinned mesh; the other heroes are
 still built from two or three boxes. The rim around a hero says whose they are: cyan you, blue ally, red enemy. To see the models
 without a GPU: `gcc -O2 tools/hero_sheet.c packages/render/hero_bodies.c -lm -o hero_sheet && ./hero_sheet out.ppm` (`HEAD=1` for

@@ -14,8 +14,10 @@
 
 enum { HB_UNICORN = 0, HB_DUCK, HB_DOC_WHEEL, HB_MORRIGAN, HB_GARY, HB_BELETH, HB_MICHAEL, HB_GUNNR, HB_COUNT };
 
-/* unit shapes, -0.5 .. 0.5 on every axis: a TAPER is a box with a narrower top, a SPIKE comes to a point */
-enum { HB_BOX = 0, HB_TAPER, HB_SPIKE, HB_CYL, HB_CONE, HB_BALL, HB_SHAPES };
+/* unit shapes, -0.5 .. 0.5 on every axis: a TAPER is a box with a narrower top, a SPIKE comes to a point, a CARD is a flat
+ * square facing +z, to be seen from both sides */
+enum { HB_BOX = 0, HB_TAPER, HB_SPIKE, HB_CYL, HB_CONE, HB_BALL, HB_CARD, HB_SHAPES };
+#define HERO_TRIS 400   /* ultra low poly: a hero standing there is never more than this */
 
 /* what the arms are doing: a shot, a charge, a yank, something thrown down on the ground, something held up to heaven */
 enum { HB_ACT_NONE = 0, HB_ACT_POINT, HB_ACT_LUNGE, HB_ACT_PULL, HB_ACT_SLAM, HB_ACT_RAISE };
@@ -49,7 +51,7 @@ void hero_body_walk(int hero, const HeroPose *p);
 /* grow > 0: the same body, that much fatter and without the small things, for a rim behind it. hand (may be NULL): the gun hand's
  * matrix, +z along the barrel */
 void hero_body_draw(int hero, const HeroPose *p, float grow, HeroDrawFn draw, void *ctx, float hand[16]);
-/* a unit shape's triangles: x y z nx ny nz per vertex, flat shaded, counter-clockwise from outside. Returns the vertex count */
+/* a unit shape's triangles (24 at most): x y z nx ny nz per vertex, flat shaded, counter-clockwise from outside. Returns the vertex count */
 int hero_body_shape(int shape, const float **verts);
 /* where a portrait should look: the middle of the face and its radius, body space */
 void hero_body_face(int hero, float *y, float *z, float *r);
